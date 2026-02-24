@@ -1,0 +1,9 @@
+{
+  "name": "Remix: HeartPulse: CHF Risk Analysis \u0026 Monitor",
+  "description": "A comprehensive clinical application for detecting Congestive Heart Failure (CHF) risks through multi-modal symptom analysis, fluid management tracking, and medical-grade data visualization.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera",
+    "geolocation"
+  ]
+}
