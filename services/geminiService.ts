@@ -48,15 +48,15 @@ const DUAL_LAYER_PROTOCOL = `
 const diagnosisSchema = {
   type: Type.OBJECT,
   properties: {
-    assessmentStatus: { 
+    assessmentStatus: {
       type: Type.STRING,
       description: "A status summary following the format: 'Suffering from [Primary Diagnosis]; Potential risk of [Differential Diagnosis]'. Example: 'Suffering from Asthma; Potential risk of CHF'."
     },
-    messageToUser: { 
-      type: Type.STRING, 
-      description: "A direct message to the user that MUST lead with the primary clinical impression. Example: 'Your symptoms suggest Asthma as the primary cause...'" 
+    messageToUser: {
+      type: Type.STRING,
+      description: "A direct message to the user that MUST lead with the primary clinical impression. Example: 'Your symptoms suggest Asthma as the primary cause...'"
     },
-    nextStep: { 
+    nextStep: {
       type: Type.STRING,
       description: "A clear instruction on what the user should do next, specifically mentioning the Tie-Breaker symptoms or reports needed to distinguish between the primary and differential diagnoses."
     },
@@ -87,19 +87,19 @@ const diagnosisSchema = {
     investigations: { type: Type.ARRAY, items: { type: Type.STRING } },
     missingCriticalData: { type: Type.ARRAY, items: { type: Type.STRING } },
     missingOptionalData: { type: Type.ARRAY, items: { type: Type.STRING } },
-    requiredTests: { 
-      type: Type.ARRAY, 
+    requiredTests: {
+      type: Type.ARRAY,
       items: { type: Type.STRING },
       description: "List of tests, reports, or specific symptoms (Tie-Breakers) needed to confirm the primary diagnosis or rule out the differential diagnoses."
     },
     managementOptions: {
       type: Type.OBJECT,
       properties: {
-        firstLine: { 
+        firstLine: {
           type: Type.STRING,
           description: "The primary management or treatment plan for the identified primary diagnosis."
         },
-        alternative: { 
+        alternative: {
           type: Type.STRING,
           description: "Alternative management options or what to do if the primary diagnosis is ruled out in favor of the differential."
         }
@@ -109,9 +109,9 @@ const diagnosisSchema = {
     redFlags: { type: Type.ARRAY, items: { type: Type.STRING } },
     stage: { type: Type.STRING, enum: ["A", "B", "C", "D", "N/A"] },
     riskLevel: { type: Type.STRING, enum: ["Low", "Moderate", "High", "Critical"] },
-    summary: { 
-      type: Type.STRING, 
-      description: "A clinical narrative that MUST start with the identified diseases. Example: 'Based on your symptoms, the most likely condition is Asthma. We are also considering CHF...' Do NOT start with questions." 
+    summary: {
+      type: Type.STRING,
+      description: "A clinical narrative that MUST start with the identified diseases. Example: 'Based on your symptoms, the most likely condition is Asthma. We are also considering CHF...' Do NOT start with questions."
     },
     clinicalReasoning: { type: Type.STRING },
     consequenceMitigation: { type: Type.STRING },
@@ -185,17 +185,18 @@ const diagnosisSchema = {
   },
   required: [
     "assessmentStatus", "messageToUser", "nextStep", "emergencyWarning",
-    "isLikelyCHF", "isEmergency", "status", "confidenceScore", "rankedDiagnoses", 
+    "isLikelyCHF", "isEmergency", "status", "confidenceScore", "rankedDiagnoses",
     "investigations", "missingCriticalData", "missingOptionalData", "requiredTests",
-    "managementOptions", "redFlags", "stage", "riskLevel", "summary", "clinicalReasoning", 
-    "consequenceMitigation", "recommendations", "fluidGuideline", "personalizedFluidLimit", 
+    "managementOptions", "redFlags", "stage", "riskLevel", "summary", "clinicalReasoning",
+    "consequenceMitigation", "recommendations", "fluidGuideline", "personalizedFluidLimit",
     "personalizedSaltLimit", "costWarning", "nextCheckupSchedule", "disclaimer", "alternatives"
   ],
 };
 
 export const getGeminiDiagnosis = async (data: SymptomData, history: string, imageBase64?: string, location?: { lat: number; lng: number }): Promise<DiagnosisResult> => {
   const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-  const parts: any[] = [{ text: `CLINICAL SCAN. Language: ${data.language}. User: ${data.userType}.
+  const parts: any[] = [{
+    text: `CLINICAL SCAN. Language: ${data.language}. User: ${data.userType}.
   INPUT: "${data.textInput}". 
   OCCUPATION: ${data.occupation || 'Not provided'}.
   VITALS: Weight ${data.weight}kg, HR ${data.hr}BPM, BP ${data.bp_sys}/${data.bp_dia}. 
@@ -224,15 +225,16 @@ export const getGeminiDiagnosis = async (data: SymptomData, history: string, ima
   6. Recommend specific specialists and hospitals.
   If urgent data is needed, search for nearby hospitals/labs using Google Search.
   CRITICAL: Use the USER LOCATION to find facilities within 5-10km. Do NOT suggest facilities thousands of kilometers away.
-  Generate the final JSON output in ${data.language}.` }];
-  
+  Generate the final JSON output in ${data.language}.`
+  }];
+
   if (imageBase64) parts.push({ inlineData: { mimeType: "image/jpeg", data: imageBase64.split(',')[1] || imageBase64 } });
 
   const response = await ai.models.generateContent({
     model: "gemini-3.1-pro-preview",
     contents: { parts },
-    config: { 
-      responseMimeType: "application/json", 
+    config: {
+      responseMimeType: "application/json",
       responseSchema: diagnosisSchema as any,
       thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
       tools: [{ googleSearch: {} }]
@@ -268,7 +270,7 @@ export const generateHealthImage = async (prompt: string): Promise<string> => {
 
 export const connectLiveSymptoms = async (
   language: string,
-  callbacks: { 
+  callbacks: {
     onmessage: (msg: any) => void;
     onclose: () => void;
     onerror: (e: any) => void;
@@ -318,6 +320,8 @@ export const connectLiveSymptoms = async (
       outputAudioTranscription: {},
       inputAudioTranscription: {}
     }
+
+
   });
 };
 
@@ -370,7 +374,7 @@ export const generatePersonalizedDietPlan = async (condition: string, language: 
 export const connectMeditationCoach = async (
   language: string,
   context: string,
-  callbacks: { 
+  callbacks: {
     onmessage: (msg: any) => void;
     onclose: () => void;
     onerror: (e: any) => void;

@@ -72,7 +72,7 @@ const App: React.FC = () => {
   const [userType, setUserType] = useState<'Patient' | 'Doctor'>('Patient');
   const [isLangExpanded, setIsLangExpanded] = useState(false);
   const [langSearch, setLangSearch] = useState('');
-  
+
   const [symptoms, setSymptoms] = useState<SymptomData>({
     textInput: '', weight: 0, bp_sys: 0, bp_dia: 0, hr: 0,
     hasDiabetes: false, hasSugar: false, hasBP: false, isSmoking: false, isAlcohol: false,
@@ -102,7 +102,7 @@ const App: React.FC = () => {
     rate: parseFloat(localStorage.getItem('pref_rate') || '1.0'),
     isNarratorEnabled: localStorage.getItem('pref_narrator') === 'true',
   });
-  
+
   const [isAudioSettingsOpen, setIsAudioSettingsOpen] = useState(false);
   const [currentAudioLabel, setCurrentAudioLabel] = useState<string>('');
   const [symptomImage, setSymptomImage] = useState<string | null>(null);
@@ -165,7 +165,7 @@ const App: React.FC = () => {
     localStorage.setItem('pref_vol', voiceSettings.volume.toString());
     localStorage.setItem('pref_rate', voiceSettings.rate.toString());
     localStorage.setItem('pref_narrator', voiceSettings.isNarratorEnabled.toString());
-    
+
     if (gainNodeRef.current) {
       gainNodeRef.current.gain.setTargetAtTime(voiceSettings.volume, audioContextRef.current?.currentTime || 0, 0.1);
     }
@@ -186,7 +186,7 @@ const App: React.FC = () => {
       if (requestId === currentRequestRef.current && voice) {
         setAudioBase64(voice);
       }
-    } catch (e) { 
+    } catch (e) {
       setIsGeneratingAudio(false);
     } finally {
       if (requestId === currentRequestRef.current) setIsGeneratingAudio(false);
@@ -195,11 +195,11 @@ const App: React.FC = () => {
 
   const stopVoice = () => {
     if (activeSourceRef.current) {
-      try { activeSourceRef.current.stop(); } catch (e) {}
+      try { activeSourceRef.current.stop(); } catch (e) { }
       activeSourceRef.current = null;
     }
     for (const s of audioSourcesRef.current) {
-      try { s.stop(); } catch (e) {}
+      try { s.stop(); } catch (e) { }
     }
     audioSourcesRef.current.clear();
     setAudioBase64(null);
@@ -230,7 +230,7 @@ const App: React.FC = () => {
     try {
       const ctx = getAudioContext(24000);
       await resumeAudioContext();
-      
+
       const decoded = await decodeAudioData(decode(audioBase64), ctx, 24000, 1);
       if (requestId !== currentRequestRef.current) return;
       const source = ctx.createBufferSource();
@@ -245,10 +245,10 @@ const App: React.FC = () => {
       setIsAudioPlaying(true);
       setIsSpeaking(true);
       source.start();
-    } catch (e) { 
+    } catch (e) {
       console.error("Audio Playback Error:", e);
-      setIsAudioPlaying(false); 
-      setIsSpeaking(false); 
+      setIsAudioPlaying(false);
+      setIsSpeaking(false);
     }
   };
 
@@ -257,17 +257,25 @@ const App: React.FC = () => {
     stopVoice();
     setIsLiveActive(true);
     setLiveTranscription('Clinical Assistant Listening...');
-    
+
+    let stream: MediaStream | null = null;
+
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error("Media Devices not supported in this browser.");
+        throw new Error("Microphone access requires a secure context. Please open the app at http://localhost:3000 (not an IP address).");
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const ctx = getAudioContext(24000); // Use 24k for output
+      console.log("[LiveIntake] Step 1: Requesting microphone access...");
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      console.log("[LiveIntake] Step 2: Microphone access granted.");
+
+      const ctx = getAudioContext(24000);
       await resumeAudioContext();
 
-      const sessionPromise = connectLiveSymptoms(selectedLanguage, {
+      console.log("[LiveIntake] Step 3: Connecting to Gemini Live API...");
+      console.log("[LiveIntake] API Key present:", !!process.env.API_KEY);
+
+      const session = await connectLiveSymptoms(selectedLanguage, {
         onmessage: async (msg) => {
           if (msg.toolCall) {
             const call = msg.toolCall.functionCalls.find((f: any) => f.name === 'executeDiagnosticScan');
@@ -281,7 +289,7 @@ const App: React.FC = () => {
           }
 
           if (msg.serverContent?.interrupted) {
-            audioSourcesRef.current.forEach(s => { try { s.stop(); } catch(e) {} });
+            audioSourcesRef.current.forEach(s => { try { s.stop(); } catch (e) { } });
             audioSourcesRef.current.clear();
             nextStartTimeRef.current = ctx.currentTime;
             return;
@@ -297,7 +305,7 @@ const App: React.FC = () => {
                 source.playbackRate.value = voiceSettings.rate;
                 if (gainNodeRef.current) source.connect(gainNodeRef.current);
                 else source.connect(ctx.destination);
-                
+
                 nextStartTimeRef.current = Math.max(nextStartTimeRef.current, ctx.currentTime);
                 source.start(nextStartTimeRef.current);
                 nextStartTimeRef.current += buffer.duration;
@@ -310,53 +318,58 @@ const App: React.FC = () => {
             setLiveTranscription(prev => prev + ' ' + msg.serverContent!.outputTranscription!.text);
           }
         },
-        onclose: () => { stopLiveIntake(); },
-        onerror: (e) => { 
-          console.error("Live Session Error:", e);
-          setErrorMessage("Live connection error."); 
-          stopLiveIntake(); 
+        onclose: () => {
+          console.log("[LiveIntake] Session closed by server.");
+          stopLiveIntake();
+        },
+        onerror: (e) => {
+          console.error("[LiveIntake] Session error callback:", e);
+          setErrorMessage("Live connection error: " + (e?.message || String(e)));
+          stopLiveIntake();
         }
       });
 
-      sessionPromise.then(session => {
-        liveSessionRef.current = session;
-        
-        // Input handling - use a separate context for 16k
-        const inputCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
-        const source = inputCtx.createMediaStreamSource(stream);
-        const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-        
-        processor.onaudioprocess = (e) => {
-          if (!liveSessionRef.current) return;
-          const input = e.inputBuffer.getChannelData(0);
-          const int16 = new Int16Array(input.length);
-          for (let i = 0; i < input.length; i++) int16[i] = input[i] * 32768;
-          session.sendRealtimeInput({ media: { data: encode(new Uint8Array(int16.buffer)), mimeType: 'audio/pcm;rate=16000' } });
-        };
-        source.connect(processor);
-        processor.connect(inputCtx.destination);
-        
-        // Store input context for cleanup
-        (session as any)._inputCtx = inputCtx;
-        (session as any)._stream = stream;
-      });
+      console.log("[LiveIntake] Step 4: Gemini Live session connected successfully.");
+      liveSessionRef.current = session;
+
+      // Input handling - use a separate context for 16k
+      const inputCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 16000 });
+      const source = inputCtx.createMediaStreamSource(stream);
+      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+
+      processor.onaudioprocess = (e) => {
+        if (!liveSessionRef.current) return;
+        const input = e.inputBuffer.getChannelData(0);
+        const int16 = new Int16Array(input.length);
+        for (let i = 0; i < input.length; i++) int16[i] = input[i] * 32768;
+        session.sendRealtimeInput({ audio: { data: encode(new Uint8Array(int16.buffer)), mimeType: 'audio/pcm;rate=16000' } });
+      };
+      source.connect(processor);
+      processor.connect(inputCtx.destination);
+
+      // Store input context for cleanup
+      (session as any)._inputCtx = inputCtx;
+      (session as any)._stream = stream;
+
+      console.log("[LiveIntake] Step 5: Audio pipeline connected. Mic is live.");
     } catch (e: any) {
-      console.error("Microphone Access Error:", e);
-      setErrorMessage(e.message || "Microphone access denied.");
+      console.error("[LiveIntake] Failed at setup:", e);
+      setErrorMessage(e.message || "Microphone or live session error.");
+      if (stream) stream.getTracks().forEach(t => t.stop());
       setIsLiveActive(false);
     }
   };
 
   const stopLiveIntake = () => {
     if (liveSessionRef.current) {
-      try { 
+      try {
         if (liveTranscription.length > 20) {
           setSymptoms(prev => ({ ...prev, textInput: (prev.textInput + '\n' + liveTranscription).trim() }));
         }
         if (liveSessionRef.current._inputCtx) liveSessionRef.current._inputCtx.close();
         if (liveSessionRef.current._stream) liveSessionRef.current._stream.getTracks().forEach((t: any) => t.stop());
-        liveSessionRef.current.close(); 
-      } catch (e) {}
+        liveSessionRef.current.close();
+      } catch (e) { }
     }
     liveSessionRef.current = null;
     setIsLiveActive(false);
@@ -370,7 +383,7 @@ const App: React.FC = () => {
     await resumeAudioContext();
     setIsCoachActive(true);
     stopVoice();
-    
+
     try {
       liveSessionRef.current = await connectMeditationCoach(
         selectedLanguage,
@@ -403,17 +416,17 @@ const App: React.FC = () => {
     if (!isOnline && !textToUse.trim() && !symptomImage) { setErrorMessage("No symptoms detected."); return; }
     await resumeAudioContext();
     setIsLoading(true); setDiagnosis(null); setHealthImage(null); setAudioBase64(null); setErrorMessage(null); stopVoice();
-    
+
     try {
-      const historySummary = clinicalHistory.slice(-5).map(r => 
+      const historySummary = clinicalHistory.slice(-5).map(r =>
         `Date: ${r.date}, BP: ${r.bp}, HR: ${r.hr}, Weight: ${r.weight}, Status: ${r.status}, Risk: ${r.riskScore}`
       ).join('\n');
 
-      const requestData = { 
-        ...symptoms, 
+      const requestData = {
+        ...symptoms,
         textInput: textToUse, // Ensure it's a string
-        language: selectedLanguage, 
-        userType: userType 
+        language: selectedLanguage,
+        userType: userType
       };
 
       let location: { lat: number; lng: number } | undefined;
@@ -428,15 +441,15 @@ const App: React.FC = () => {
 
       const result = await getGeminiDiagnosis(requestData, historySummary, symptomImage || undefined, location);
       setDiagnosis(result);
-      
+
       const audioText = `${result.summary}. ${result.disclaimer}`;
       const imgRes = await generateHealthImage(`Professional clinical view: ${result.summary}`);
       if (imgRes) setHealthImage(imgRes);
       if (voiceSettings.isNarratorEnabled) handleSpeakText(audioText, "Diagnostic Briefing");
-    } catch (error: any) { 
+    } catch (error: any) {
       console.error("Diagnosis Error:", error);
-      setErrorMessage(error.message || "Diagnostic logic failure."); 
-    } 
+      setErrorMessage(error.message || "Diagnostic logic failure.");
+    }
     finally { setIsLoading(false); }
   };
 
@@ -453,8 +466,8 @@ const App: React.FC = () => {
     stopVoice();
   };
 
-  const filteredLanguages = LANGUAGES.filter(l => 
-    l.label.toLowerCase().includes(langSearch.toLowerCase()) || 
+  const filteredLanguages = LANGUAGES.filter(l =>
+    l.label.toLowerCase().includes(langSearch.toLowerCase()) ||
     l.code.toLowerCase().includes(langSearch.toLowerCase())
   );
 
@@ -499,10 +512,10 @@ const App: React.FC = () => {
         bp: monitorVitals.bpUnknown ? "Unknown" : `${monitorVitals.bp_sys}/${monitorVitals.bp_dia}`,
         hr: monitorVitals.hrUnknown ? 0 : monitorVitals.hr,
         weight: monitorVitals.weightUnknown ? 0 : monitorVitals.weight,
-        symptomScore: 5, 
+        symptomScore: 5,
         riskScore: diagnosis?.confidenceScore || 0,
-        medications: 'Standard Protocol', 
-        notes: monitorVitals.notes || 'Daily log entry.', 
+        medications: 'Standard Protocol',
+        notes: monitorVitals.notes || 'Daily log entry.',
         status: 'Stable',
         dietAdherence: monitorVitals.dietAdherence,
         dietBenefits: monitorVitals.dietBenefits
@@ -527,7 +540,7 @@ const App: React.FC = () => {
   };
 
   const getLikelihoodColor = (likelihood: string) => {
-    switch(likelihood) {
+    switch (likelihood) {
       case 'High': return 'text-red-600 bg-red-50 border-red-200';
       case 'Moderate': return 'text-orange-600 bg-orange-50 border-orange-200';
       case 'Low': return 'text-blue-600 bg-blue-50 border-blue-200';
@@ -542,16 +555,16 @@ const App: React.FC = () => {
           <div className="snake-crawling w-full h-full" />
         </div>
       )}
-      <Header 
-        onSpeak={handleSpeakText} 
+      <Header
+        onSpeak={handleSpeakText}
         onStopSpeak={stopVoice}
-        isSpeaking={isSpeaking || isAudioPlaying || isGeneratingAudio || isLiveActive} 
+        isSpeaking={isSpeaking || isAudioPlaying || isGeneratingAudio || isLiveActive}
         isNarratorEnabled={voiceSettings.isNarratorEnabled}
         onToggleNarrator={() => setVoiceSettings(prev => ({ ...prev, isNarratorEnabled: !prev.isNarratorEnabled }))}
         onOpenSettings={() => setIsAudioSettingsOpen(true)}
       />
-      
-      <div 
+
+      <div
         onMouseEnter={() => setIsLangExpanded(true)}
         onMouseLeave={() => { setIsLangExpanded(false); setLangSearch(''); }}
         className={`fixed top-[88px] left-1/2 -translate-x-1/2 z-[100] transition-all duration-500 ease-in-out ${isLangExpanded ? 'w-[95%] max-w-6xl opacity-100 scale-100' : 'w-56 opacity-90 scale-95'}`}
@@ -571,12 +584,12 @@ const App: React.FC = () => {
                   <h4 className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.3em]">Language & Role Center</h4>
                   <p className="text-[9px] font-bold text-slate-400 uppercase">Calibrate your clinical experience</p>
                 </div>
-                
+
                 <div className="flex items-center gap-4">
                   <div className="relative">
-                    <input 
-                      type="text" 
-                      placeholder="Search languages..." 
+                    <input
+                      type="text"
+                      placeholder="Search languages..."
                       value={langSearch}
                       onChange={(e) => setLangSearch(e.target.value)}
                       className="bg-slate-50 border border-slate-200 rounded-2xl px-5 py-2.5 text-[10px] font-bold outline-none focus:border-[#D4AF37] w-48 transition-all"
@@ -585,13 +598,13 @@ const App: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-2xl border border-slate-200">
-                    <button 
+                    <button
                       onClick={() => setUserType('Patient')}
                       className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${userType === 'Patient' ? 'bg-[#D4AF37] text-white shadow-lg' : 'text-slate-400 hover:text-slate-600'}`}
                     >
                       Patient
                     </button>
-                    <button 
+                    <button
                       onClick={() => setUserType('Doctor')}
                       className={`px-5 py-2.5 rounded-xl text-[10px] font-black uppercase transition-all ${userType === 'Doctor' ? 'bg-slate-900 text-[#D4AF37] shadow-lg' : 'text-slate-400 hover:text-slate-600'}`}
                     >
@@ -605,8 +618,8 @@ const App: React.FC = () => {
                 {filteredLanguages.map(lang => (
                   <div key={lang.code} className="relative group/lang">
                     <button
-                      onClick={() => { 
-                        setSelectedLanguage(lang.code); 
+                      onClick={() => {
+                        setSelectedLanguage(lang.code);
                         if (isLiveActive) {
                           stopLiveIntake();
                           setTimeout(() => startLiveIntake(), 300);
@@ -618,7 +631,7 @@ const App: React.FC = () => {
                       <span className="tracking-widest">{lang.label}</span>
                     </button>
                     {selectedLanguage === lang.code && (
-                      <button 
+                      <button
                         onClick={(e) => { e.stopPropagation(); handlePreviewVoice(lang.label); }}
                         className="absolute -top-2 -right-2 bg-[#D4AF37] text-white p-1.5 rounded-full shadow-lg hover:scale-110 transition-transform"
                         title="Test Voice"
@@ -670,7 +683,7 @@ const App: React.FC = () => {
                 <h4 className="text-[10px] font-black text-[#D4AF37] uppercase tracking-widest mb-1">Live Health Coach</h4>
                 <p className="text-white text-xs font-bold italic">"I'm listening to your feedback..."</p>
               </div>
-              <button 
+              <button
                 onClick={stopLiveIntake}
                 className="p-3 bg-white/10 hover:bg-red-500/20 text-white rounded-xl transition-all"
               >
@@ -688,7 +701,7 @@ const App: React.FC = () => {
                 <div className="flex justify-between items-center mb-6">
                   <h2 className="text-xl font-black text-slate-900 uppercase">Symptom Intake</h2>
                   <div className="flex gap-2">
-                    <button 
+                    <button
                       onClick={startLiveIntake}
                       className={`p-3 rounded-2xl transition-all shadow-xl ${isLiveActive ? 'bg-red-500 text-white animate-pulse' : 'bg-[#F9F3E3] text-[#D4AF37] hover:bg-slate-900 hover:text-white'}`}
                     >
@@ -697,6 +710,15 @@ const App: React.FC = () => {
                   </div>
                 </div>
 
+                {errorMessage && (
+                  <div className="mb-6 p-4 bg-red-50 border-2 border-red-200 rounded-2xl animate-in shake duration-300">
+                    <p className="text-[10px] font-black text-red-600 uppercase tracking-widest flex items-center gap-2">
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+                      {errorMessage}
+                    </p>
+                  </div>
+                )}
+
                 {isLiveActive && (
                   <div className="mb-6 p-5 bg-slate-900 rounded-3xl border-2 border-[#D4AF37] animate-in zoom-in">
                     <div className="flex items-center justify-between mb-2">
@@ -704,7 +726,7 @@ const App: React.FC = () => {
                         <div className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
                         <span className="text-[9px] font-black text-[#D4AF37] uppercase tracking-widest">Live Voice Intake</span>
                       </div>
-                      <button 
+                      <button
                         onClick={() => {
                           const finalIntake = liveTranscription;
                           const fullText = (symptoms.textInput + '\n' + finalIntake).trim();
@@ -720,39 +742,39 @@ const App: React.FC = () => {
                     <p className="text-white text-xs font-bold italic line-clamp-3">{liveTranscription || 'Listening for clinical symptoms...'}</p>
                   </div>
                 )}
-                
+
                 <div className="space-y-6">
                   <div className="relative group">
                     <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
                       <Search className="h-4 w-4 text-slate-400 group-focus-within:text-[#D4AF37] transition-colors" />
                     </div>
-                    <input 
-                      type="text" 
-                      placeholder="Search Clinical Knowledge Base / Symptoms..." 
+                    <input
+                      type="text"
+                      placeholder="Search Clinical Knowledge Base / Symptoms..."
                       className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl pl-12 pr-4 py-4 text-xs font-black outline-none focus:border-[#D4AF37] transition-all"
                     />
                   </div>
-                  <textarea 
-                      value={symptoms.textInput}
-                      onChange={e => setSymptoms({ ...symptoms, textInput: e.target.value })}
-                      placeholder="Enter symptoms... (Supports your native language)"
-                      className="w-full bg-slate-50 border-2 border-slate-100 rounded-3xl px-6 py-5 text-sm font-bold h-32 resize-none focus:border-[#D4AF37] outline-none"
+                  <textarea
+                    value={symptoms.textInput}
+                    onChange={e => setSymptoms({ ...symptoms, textInput: e.target.value })}
+                    placeholder="Enter symptoms... (Supports your native language)"
+                    className="w-full bg-slate-50 border-2 border-slate-100 rounded-3xl px-6 py-5 text-sm font-bold h-32 resize-none focus:border-[#D4AF37] outline-none"
                   />
                   <div className="flex flex-wrap gap-2">
                     {QUICK_SYMPTOMS.map((qs, i) => (
-                      <button key={i} onClick={() => setSymptoms({...symptoms, textInput: (symptoms.textInput + " " + qs.text).trim()})} className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-[9px] font-black uppercase text-slate-500 hover:border-[#D4AF37] transition-all">+ {qs.label}</button>
+                      <button key={i} onClick={() => setSymptoms({ ...symptoms, textInput: (symptoms.textInput + " " + qs.text).trim() })} className="px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-[9px] font-black uppercase text-slate-500 hover:border-[#D4AF37] transition-all">+ {qs.label}</button>
                     ))}
                   </div>
                   <div className="grid grid-cols-2 gap-4">
-                        <input type="number" placeholder="Weight (kg)" onChange={e => setSymptoms({...symptoms, weight: parseFloat(e.target.value) || 0})} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 text-xs font-black outline-none focus:border-[#D4AF37]"/>
-                        <input type="number" placeholder="BPM" onChange={e => setSymptoms({...symptoms, hr: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 text-xs font-black outline-none focus:border-[#D4AF37]"/>
+                    <input type="number" placeholder="Weight (kg)" onChange={e => setSymptoms({ ...symptoms, weight: parseFloat(e.target.value) || 0 })} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 text-xs font-black outline-none focus:border-[#D4AF37]" />
+                    <input type="number" placeholder="BPM" onChange={e => setSymptoms({ ...symptoms, hr: parseInt(e.target.value) || 0 })} className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 text-xs font-black outline-none focus:border-[#D4AF37]" />
                   </div>
                   <div className="space-y-4">
-                    <input 
-                      type="text" 
-                      placeholder="Occupation (e.g., Construction Worker)" 
+                    <input
+                      type="text"
+                      placeholder="Occupation (e.g., Construction Worker)"
                       value={symptoms.occupation}
-                      onChange={e => setSymptoms({...symptoms, occupation: e.target.value})}
+                      onChange={e => setSymptoms({ ...symptoms, occupation: e.target.value })}
                       className="w-full bg-slate-50 border-2 border-slate-100 rounded-xl px-4 py-3 text-xs font-black outline-none focus:border-[#D4AF37]"
                     />
                     <div className="p-4 bg-slate-50 rounded-2xl border-2 border-slate-100">
@@ -760,13 +782,13 @@ const App: React.FC = () => {
                       <div className="grid grid-cols-2 gap-2">
                         {['Diabetes', 'Hypertension', 'COPD', 'Kidney Disease', 'Anemia', 'Obesity'].map(disease => (
                           <label key={disease} className="flex items-center gap-2 cursor-pointer group">
-                            <input 
-                              type="checkbox" 
+                            <input
+                              type="checkbox"
                               checked={symptoms.existingDiseases?.includes(disease)}
                               onChange={e => {
                                 const current = symptoms.existingDiseases || [];
                                 setSymptoms({
-                                  ...symptoms, 
+                                  ...symptoms,
                                   existingDiseases: e.target.checked ? [...current, disease] : current.filter(d => d !== disease)
                                 });
                               }}
@@ -781,9 +803,9 @@ const App: React.FC = () => {
                       <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-3">Travel Mode (For Routing Accuracy)</p>
                       <div className="flex gap-2">
                         {['Walking', 'Cycling', 'Driving', 'Public Transport'].map(mode => (
-                          <button 
-                            key={mode} 
-                            onClick={() => setSymptoms({...symptoms, travelMode: mode as any})}
+                          <button
+                            key={mode}
+                            onClick={() => setSymptoms({ ...symptoms, travelMode: mode as any })}
                             className={`flex-1 py-2 rounded-xl text-[8px] font-black uppercase transition-all border-2 ${symptoms.travelMode === mode ? 'bg-slate-900 border-[#D4AF37] text-white shadow-lg' : 'bg-white border-slate-100 text-slate-400 hover:border-slate-200'}`}
                           >
                             {mode}
@@ -831,7 +853,7 @@ const App: React.FC = () => {
 
                   <div className="bg-white p-8 rounded-[4rem] shadow-2xl border-4 gold-border relative overflow-hidden">
                     <div className="snake-crawling absolute top-0 left-0 right-0 h-1.5 z-10 opacity-30" />
-                    
+
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-4">
                       <div className="lg:col-span-5 space-y-6">
                         <div className="rounded-[3rem] shadow-3xl w-full aspect-square overflow-hidden bg-slate-50 border-2 gold-border relative group">
@@ -853,64 +875,64 @@ const App: React.FC = () => {
                             "{diagnosis.summary}"
                           </p>
                           <div className="mt-4 pt-4 border-t border-[#D4AF37]/20">
-                             <p className="text-[9px] font-black text-[#D4AF37] uppercase tracking-widest">Next Step</p>
-                             <p className="text-[10px] font-medium text-slate-500 italic">You can provide more details in the input above to refine this analysis.</p>
+                            <p className="text-[9px] font-black text-[#D4AF37] uppercase tracking-widest">Next Step</p>
+                            <p className="text-[10px] font-medium text-slate-500 italic">You can provide more details in the input above to refine this analysis.</p>
                           </div>
                         </div>
                       </div>
 
                       <div className="lg:col-span-7 space-y-6">
                         <div className="flex justify-between items-center mb-2">
-                           <div className="flex flex-col">
-                             <h3 className="text-3xl font-black text-slate-900 tracking-tighter uppercase">Clinical Portal</h3>
-                             <div className="flex items-center gap-2 mt-1">
-                               <button onClick={handleResetDiagnosis} className="text-[9px] font-black text-[#D4AF37] uppercase tracking-widest hover:underline transition-all">Start New Scan</button>
-                               <span className="text-[9px] font-black text-slate-300 uppercase tracking-widest px-2 border-l border-slate-200">Confidence: {diagnosis.confidenceScore}%</span>
-                             </div>
-                           </div>
-                           <div className="flex items-center gap-3">
-                             <div className={`px-4 py-2 rounded-xl border-2 font-black text-[10px] uppercase tracking-widest ${diagnosis.emergencyWarning === 'Yes' ? 'bg-red-500 border-red-600 text-white animate-pulse' : 'bg-green-500 border-green-600 text-white'}`}>
-                               Emergency: {diagnosis.emergencyWarning}
-                             </div>
-                             <button onClick={() => handleSpeakText(`${diagnosis.summary}. ${diagnosis.disclaimer}`, "Portal Briefing")} className="p-3 bg-[#F9F3E3] text-[#D4AF37] rounded-2xl hover:bg-slate-900 hover:text-white transition-all shadow-lg">
-                               <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path d="M9.383 3.076A1 1 0 0110 4v12a1 1 0 01-1.707.707L4.586 13H2a1 1 0 01-1-1V8a1 1 0 011-1h2.586l3.707-3.707a1 1 0 011.09-.217z" /></svg>
-                             </button>
-                           </div>
+                          <div className="flex flex-col">
+                            <h3 className="text-3xl font-black text-slate-900 tracking-tighter uppercase">Clinical Portal</h3>
+                            <div className="flex items-center gap-2 mt-1">
+                              <button onClick={handleResetDiagnosis} className="text-[9px] font-black text-[#D4AF37] uppercase tracking-widest hover:underline transition-all">Start New Scan</button>
+                              <span className="text-[9px] font-black text-slate-300 uppercase tracking-widest px-2 border-l border-slate-200">Confidence: {diagnosis.confidenceScore}%</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-3">
+                            <div className={`px-4 py-2 rounded-xl border-2 font-black text-[10px] uppercase tracking-widest ${diagnosis.emergencyWarning === 'Yes' ? 'bg-red-500 border-red-600 text-white animate-pulse' : 'bg-green-500 border-green-600 text-white'}`}>
+                              Emergency: {diagnosis.emergencyWarning}
+                            </div>
+                            <button onClick={() => handleSpeakText(`${diagnosis.summary}. ${diagnosis.disclaimer}`, "Portal Briefing")} className="p-3 bg-[#F9F3E3] text-[#D4AF37] rounded-2xl hover:bg-slate-900 hover:text-white transition-all shadow-lg">
+                              <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 20 20"><path d="M9.383 3.076A1 1 0 0110 4v12a1 1 0 01-1.707.707L4.586 13H2a1 1 0 01-1-1V8a1 1 0 011-1h2.586l3.707-3.707a1 1 0 011.09-.217z" /></svg>
+                            </button>
+                          </div>
                         </div>
 
-                         <div className="p-8 bg-slate-900 rounded-[3rem] border-2 border-[#D4AF37] shadow-2xl">
-                           <div className="mb-8">
-                             <h4 className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.3em] mb-4">Primary Clinical Impression</h4>
-                             <h3 className="text-5xl font-black text-white uppercase tracking-tighter leading-none mb-6">
-                               {diagnosis.rankedDiagnoses[0].name}
-                             </h3>
-                             <div className="flex items-center gap-8">
-                               <div className="flex flex-col">
-                                 <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Likelihood</span>
-                                 <span className="text-2xl font-black text-white">{diagnosis.rankedDiagnoses[0].probabilityScore}%</span>
-                               </div>
-                               <div className="w-px h-10 bg-white/10" />
-                               <div className="flex flex-col">
-                                 <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Severity</span>
-                                 <span className={`text-2xl font-black ${diagnosis.rankedDiagnoses[0].severity === 'Critical' || diagnosis.rankedDiagnoses[0].severity === 'High' ? 'text-red-500' : 'text-emerald-500'}`}>
-                                   {diagnosis.rankedDiagnoses[0].severity}
-                                 </span>
-                               </div>
-                             </div>
-                           </div>
-
-                           <div className="h-px bg-white/10 mb-8" />
-
-                            <div className="flex flex-col gap-4 mb-4">
-                              <div className="flex items-center justify-between">
-                                <h4 className="text-[10px] font-black text-[#D4AF37] uppercase tracking-widest">Assessment Status</h4>
+                        <div className="p-8 bg-slate-900 rounded-[3rem] border-2 border-[#D4AF37] shadow-2xl">
+                          <div className="mb-8">
+                            <h4 className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.3em] mb-4">Primary Clinical Impression</h4>
+                            <h3 className="text-5xl font-black text-white uppercase tracking-tighter leading-none mb-6">
+                              {diagnosis.rankedDiagnoses[0].name}
+                            </h3>
+                            <div className="flex items-center gap-8">
+                              <div className="flex flex-col">
+                                <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Likelihood</span>
+                                <span className="text-2xl font-black text-white">{diagnosis.rankedDiagnoses[0].probabilityScore}%</span>
                               </div>
-                              <div className="px-4 py-2 bg-white/10 rounded-2xl border border-white/20">
-                                <p className="text-[11px] font-black text-white uppercase tracking-widest leading-relaxed">
-                                  {diagnosis.assessmentStatus}
-                                </p>
+                              <div className="w-px h-10 bg-white/10" />
+                              <div className="flex flex-col">
+                                <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Severity</span>
+                                <span className={`text-2xl font-black ${diagnosis.rankedDiagnoses[0].severity === 'Critical' || diagnosis.rankedDiagnoses[0].severity === 'High' ? 'text-red-500' : 'text-emerald-500'}`}>
+                                  {diagnosis.rankedDiagnoses[0].severity}
+                                </span>
                               </div>
                             </div>
+                          </div>
+
+                          <div className="h-px bg-white/10 mb-8" />
+
+                          <div className="flex flex-col gap-4 mb-4">
+                            <div className="flex items-center justify-between">
+                              <h4 className="text-[10px] font-black text-[#D4AF37] uppercase tracking-widest">Assessment Status</h4>
+                            </div>
+                            <div className="px-4 py-2 bg-white/10 rounded-2xl border border-white/20">
+                              <p className="text-[11px] font-black text-white uppercase tracking-widest leading-relaxed">
+                                {diagnosis.assessmentStatus}
+                              </p>
+                            </div>
+                          </div>
                           <p className="text-white text-sm font-bold italic leading-relaxed mb-4">
                             "{diagnosis.messageToUser}"
                           </p>
@@ -945,7 +967,7 @@ const App: React.FC = () => {
                           <div className="pt-4 border-t border-white/10">
                             <p className="text-[9px] font-black text-[#D4AF37] uppercase tracking-widest mb-1">Next Step</p>
                             <p className="text-xs font-medium text-slate-400 italic mb-4">{diagnosis.nextStep}</p>
-                            
+
                             {diagnosis.requiredTests.length > 0 && (
                               <div className="mt-4 p-4 bg-white/5 rounded-2xl border border-white/10">
                                 <p className="text-[9px] font-black text-[#D4AF37] uppercase tracking-widest mb-2">Required Tests</p>
@@ -954,7 +976,7 @@ const App: React.FC = () => {
                                     <span key={i} className="px-2 py-1 bg-white/10 rounded-lg text-[8px] font-black uppercase text-white border border-white/20">{test}</span>
                                   ))}
                                 </div>
-                                <button 
+                                <button
                                   onClick={handleFindDiagnosticCenters}
                                   className="w-full py-2 bg-[#D4AF37] text-slate-900 text-[9px] font-black uppercase tracking-widest rounded-xl transition-all flex items-center justify-center gap-2"
                                 >
@@ -976,7 +998,7 @@ const App: React.FC = () => {
                               </div>
                             )}
                           </div>
-                          
+
                           <div className="grid grid-cols-1 gap-4">
                             {diagnosis.rankedDiagnoses.slice(0, 5).map((d, i) => (
                               <div key={i} className={`group relative overflow-hidden p-6 rounded-3xl border-2 transition-all ${i === 0 ? 'bg-slate-900 border-[#D4AF37] shadow-xl' : 'bg-white border-slate-100 hover:border-slate-200'}`}>
@@ -995,11 +1017,11 @@ const App: React.FC = () => {
                                     <p className="text-[8px] font-black text-slate-500 uppercase">Probability</p>
                                   </div>
                                 </div>
-                                
+
                                 <div className="w-full bg-slate-200 h-1 rounded-full overflow-hidden mb-4">
-                                  <div 
-                                    className={`h-full transition-all duration-1000 ${i === 0 ? 'bg-[#D4AF37]' : 'bg-slate-400'}`} 
-                                    style={{ width: `${d.probabilityScore}%` }} 
+                                  <div
+                                    className={`h-full transition-all duration-1000 ${i === 0 ? 'bg-[#D4AF37]' : 'bg-slate-400'}`}
+                                    style={{ width: `${d.probabilityScore}%` }}
                                   />
                                 </div>
 
@@ -1008,7 +1030,7 @@ const App: React.FC = () => {
                                   <p className={`text-[10px] font-medium leading-relaxed italic ${i === 0 ? 'text-slate-300' : 'text-slate-600'}`}>
                                     {d.reasoning}
                                   </p>
-                                  
+
                                   {d.tieBreakerSymptoms && d.tieBreakerSymptoms.length > 0 && (
                                     <div className="mt-3 pt-3 border-t border-white/10">
                                       <p className={`text-[9px] font-black uppercase tracking-widest mb-1 ${i === 0 ? 'text-[#D4AF37]' : 'text-slate-500'}`}>Tie-Breaker Questions</p>
@@ -1057,7 +1079,7 @@ const App: React.FC = () => {
                                 <h5 className="text-xl font-black text-white uppercase tracking-tight">{diagnosis.specialistRecommendation.specialty}</h5>
                                 <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-1">Reason: {diagnosis.specialistRecommendation.reason}</p>
                               </div>
-                              
+
                               {diagnosis.specialistRecommendation.suggestedDoctors && diagnosis.specialistRecommendation.suggestedDoctors.length > 0 && (
                                 <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
                                   <p className="text-[9px] font-black text-indigo-400 uppercase tracking-widest mb-2">Suggested Doctors at {diagnosis.routing?.selectedHospital}</p>
@@ -1123,7 +1145,7 @@ const App: React.FC = () => {
                                   "{diagnosis.routing.reason}"
                                 </p>
 
-                                <button 
+                                <button
                                   onClick={() => handleStartNavigation(diagnosis.routing.lat, diagnosis.routing.lng)}
                                   className="block w-full bg-[#D4AF37] text-slate-900 font-black py-4 rounded-xl text-center uppercase tracking-widest text-[11px] hover:bg-white transition-all shadow-xl active:scale-95"
                                 >
@@ -1152,8 +1174,8 @@ const App: React.FC = () => {
 
                             <div className="space-y-4">
                               {diagnosis.nearbyFacilities.map((facility, i) => (
-                                <div 
-                                  key={i} 
+                                <div
+                                  key={i}
                                   className={`block p-5 rounded-2xl border transition-all group relative overflow-hidden ${i === 0 ? 'bg-slate-900 border-[#D4AF37] shadow-2xl scale-[1.02]' : 'bg-white border-slate-100 hover:gold-shadow'}`}
                                 >
                                   {i === 0 && (
@@ -1173,18 +1195,18 @@ const App: React.FC = () => {
                                       <span className={`text-[10px] font-black uppercase tracking-widest ${i === 0 ? 'text-white' : 'text-slate-900'}`}>Est. Time: {facility.travelTime}</span>
                                       <span className="text-[8px] font-bold text-slate-500 uppercase">SMOA Conductance: {i === 0 ? '0.98 (Optimal)' : (0.8 - i * 0.1).toFixed(2)}</span>
                                     </div>
-                                  <button 
-                                    onClick={() => handleStartNavigation(facility.lat, facility.lng)}
-                                    className={`flex items-center gap-1 group-hover:translate-x-1 transition-transform ${i === 0 ? 'text-[#D4AF37]' : 'text-[#D4AF37]'}`}
-                                  >
-                                    <span className="text-[9px] font-black uppercase">Navigate</span>
-                                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M9 5l7 7-7 7" /></svg>
-                                  </button>
+                                    <button
+                                      onClick={() => handleStartNavigation(facility.lat, facility.lng)}
+                                      className={`flex items-center gap-1 group-hover:translate-x-1 transition-transform ${i === 0 ? 'text-[#D4AF37]' : 'text-[#D4AF37]'}`}
+                                    >
+                                      <span className="text-[9px] font-black uppercase">Navigate</span>
+                                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M9 5l7 7-7 7" /></svg>
+                                    </button>
                                   </div>
                                 </div>
                               ))}
                             </div>
-                            
+
                             <div className="mt-6 p-4 bg-slate-100 rounded-2xl border border-slate-200">
                               <p className="text-[8px] font-black text-slate-400 uppercase tracking-widest mb-1">SMOA Logic Applied</p>
                               <p className="text-[9px] font-medium text-slate-500 italic leading-tight">
@@ -1259,7 +1281,7 @@ const App: React.FC = () => {
                         </div>
 
                         <div className="p-4 bg-slate-900 rounded-2xl border-2 border-red-900/50 shadow-inner">
-                           <p className="text-white text-[10px] font-black uppercase text-center leading-tight tracking-widest">"{diagnosis.disclaimer}"</p>
+                          <p className="text-white text-[10px] font-black uppercase text-center leading-tight tracking-widest">"{diagnosis.disclaimer}"</p>
                         </div>
                       </div>
                     </div>
@@ -1287,31 +1309,31 @@ const App: React.FC = () => {
                 <div className="snake-crawling absolute top-0 left-0 right-0 h-1 opacity-20" />
                 <h2 className="text-xl font-black text-slate-900 mb-8 uppercase">Vitals Archive</h2>
                 <div className="space-y-5">
-                  <input type="number" placeholder="Weight (kg)" value={monitorVitals.weight || ''} onChange={e => setMonitorVitals({...monitorVitals, weight: parseFloat(e.target.value) || 0})} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-4 text-sm font-black outline-none focus:border-[#D4AF37]" />
+                  <input type="number" placeholder="Weight (kg)" value={monitorVitals.weight || ''} onChange={e => setMonitorVitals({ ...monitorVitals, weight: parseFloat(e.target.value) || 0 })} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-4 text-sm font-black outline-none focus:border-[#D4AF37]" />
                   <div className="grid grid-cols-2 gap-4">
-                     <input type="number" placeholder="Sys BP" value={monitorVitals.bp_sys || ''} onChange={e => setMonitorVitals({...monitorVitals, bp_sys: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-4 text-sm font-black outline-none focus:border-[#D4AF37]" />
-                     <input type="number" placeholder="Dia BP" value={monitorVitals.bp_dia || ''} onChange={e => setMonitorVitals({...monitorVitals, bp_dia: parseInt(e.target.value) || 0})} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-4 text-sm font-black outline-none focus:border-[#D4AF37]" />
+                    <input type="number" placeholder="Sys BP" value={monitorVitals.bp_sys || ''} onChange={e => setMonitorVitals({ ...monitorVitals, bp_sys: parseInt(e.target.value) || 0 })} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-4 text-sm font-black outline-none focus:border-[#D4AF37]" />
+                    <input type="number" placeholder="Dia BP" value={monitorVitals.bp_dia || ''} onChange={e => setMonitorVitals({ ...monitorVitals, bp_dia: parseInt(e.target.value) || 0 })} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-4 text-sm font-black outline-none focus:border-[#D4AF37]" />
                   </div>
                   <div className="p-4 bg-slate-50 rounded-2xl border-2 border-slate-100">
                     <label className="flex items-center gap-3 cursor-pointer">
-                      <input 
-                        type="checkbox" 
+                      <input
+                        type="checkbox"
                         checked={monitorVitals.dietAdherence}
-                        onChange={e => setMonitorVitals({...monitorVitals, dietAdherence: e.target.checked})}
+                        onChange={e => setMonitorVitals({ ...monitorVitals, dietAdherence: e.target.checked })}
                         className="w-5 h-5 rounded border-2 border-slate-300 text-[#D4AF37] focus:ring-[#D4AF37]"
                       />
                       <span className="text-xs font-black uppercase text-slate-600">Followed Diet Plan Today</span>
                     </label>
                     {monitorVitals.dietAdherence && (
-                      <textarea 
-                        placeholder="What benefits did you notice? (e.g., less bloating, more energy)" 
+                      <textarea
+                        placeholder="What benefits did you notice? (e.g., less bloating, more energy)"
                         value={monitorVitals.dietBenefits}
-                        onChange={e => setMonitorVitals({...monitorVitals, dietBenefits: e.target.value})}
+                        onChange={e => setMonitorVitals({ ...monitorVitals, dietBenefits: e.target.value })}
                         className="w-full mt-3 bg-white border border-slate-200 rounded-xl px-4 py-3 text-[10px] font-bold h-20 resize-none outline-none focus:border-[#D4AF37]"
                       />
                     )}
                   </div>
-                  <textarea placeholder="Clinical notes..." value={monitorVitals.notes} onChange={e => setMonitorVitals({...monitorVitals, notes: e.target.value})} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-5 text-sm font-bold h-28 resize-none outline-none focus:border-[#D4AF37]" />
+                  <textarea placeholder="Clinical notes..." value={monitorVitals.notes} onChange={e => setMonitorVitals({ ...monitorVitals, notes: e.target.value })} className="w-full bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-5 text-sm font-bold h-28 resize-none outline-none focus:border-[#D4AF37]" />
                 </div>
                 <button onClick={handleUpdateDailyLog} className="w-full font-black py-5 rounded-3xl uppercase tracking-widest text-[11px] mt-10 bg-slate-900 text-[#D4AF37] shadow-xl active:scale-95 transition-all">Update Record</button>
               </div>
@@ -1333,13 +1355,13 @@ const App: React.FC = () => {
                       Generate a personalized diet plan based on your current condition (e.g., Fatty Liver, Hypertension, CHF).
                     </p>
                     <div className="flex gap-4">
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
                         id="diet-condition"
-                        placeholder="Enter condition (e.g., Fatty Liver)" 
+                        placeholder="Enter condition (e.g., Fatty Liver)"
                         className="flex-1 bg-slate-50 border-2 border-slate-100 rounded-2xl px-6 py-4 text-sm font-black outline-none focus:border-[#D4AF37]"
                       />
-                      <button 
+                      <button
                         onClick={() => {
                           const val = (document.getElementById('diet-condition') as HTMLInputElement).value;
                           if (val) handleGenerateDiet(val);
@@ -1357,7 +1379,7 @@ const App: React.FC = () => {
                         <h3 className="text-2xl font-black text-slate-900 uppercase tracking-tight">{activeDietPlan.title}</h3>
                         <p className="text-[10px] font-black text-[#D4AF37] uppercase tracking-[0.2em] mt-1">Target: {activeDietPlan.condition}</p>
                       </div>
-                      <button 
+                      <button
                         onClick={() => setActiveDietPlan(null)}
                         className="text-[9px] font-black text-slate-400 uppercase tracking-widest hover:text-red-500 transition-colors"
                       >
@@ -1412,20 +1434,20 @@ const App: React.FC = () => {
 
         {activeTab === 'help' && (
           <div className="space-y-12 animate-in fade-in zoom-in duration-500">
-            <LifestyleMedicine 
-              onPlayVoice={(text, label) => handleSpeakText(text, label)} 
+            <LifestyleMedicine
+              onPlayVoice={(text, label) => handleSpeakText(text, label)}
               onStartLiveCoach={startLiveCoach}
             />
-            <HelpCenter 
+            <HelpCenter
               onSpeak={handleSpeakText}
               isSpeaking={isSpeaking || isAudioPlaying}
               isGeneratingAudio={isGeneratingAudio}
               isNarratorEnabled={voiceSettings.isNarratorEnabled}
               currentAudioLabel={currentAudioLabel}
             />
-            <PreventionGuide 
-              onSelectStage={(s) => handleSpeakText(`Switching context to ACC/AHA Stage ${s} Protocol.`, `Stage ${s} Context`)} 
-              activeStage={diagnosis?.stage} 
+            <PreventionGuide
+              onSelectStage={(s) => handleSpeakText(`Switching context to ACC/AHA Stage ${s} Protocol.`, `Stage ${s} Context`)}
+              activeStage={diagnosis?.stage}
               onPlayVoice={(text, label) => handleSpeakText(text, label)}
               isSpeaking={isSpeaking || isAudioPlaying}
               isGeneratingAudio={isGeneratingAudio}
@@ -1461,23 +1483,23 @@ const App: React.FC = () => {
       )}
 
       <footer className="w-full bg-slate-900 border-t-4 border-[#D4AF37] p-16 text-center relative overflow-hidden">
-         <div className="snake-crawling absolute top-0 left-0 right-0 h-1 opacity-40" />
-         <div className="max-w-xl mx-auto space-y-4">
-            <span className="text-[#D4AF37] text-[11px] font-black uppercase tracking-[0.5em] opacity-80 block">&copy; HeartPulse Gold Intelligence • {selectedLanguage} Core Active</span>
-            <p className="text-white/30 text-[9px] font-bold uppercase tracking-widest leading-relaxed">
-              Dual-layer medical reasoning derived from WHO, CDC, ICMR, and NICE 2024. Clinical logic performed in English; explanations adapted for {selectedLanguage} users.
-            </p>
-         </div>
+        <div className="snake-crawling absolute top-0 left-0 right-0 h-1 opacity-40" />
+        <div className="max-w-xl mx-auto space-y-4">
+          <span className="text-[#D4AF37] text-[11px] font-black uppercase tracking-[0.5em] opacity-80 block">&copy; HeartPulse Gold Intelligence • {selectedLanguage} Core Active</span>
+          <p className="text-white/30 text-[9px] font-bold uppercase tracking-widest leading-relaxed">
+            Dual-layer medical reasoning derived from WHO, CDC, ICMR, and NICE 2024. Clinical logic performed in English; explanations adapted for {selectedLanguage} users.
+          </p>
+        </div>
       </footer>
       <AnimatePresence>
         {showDijkstra && (
-          <DijkstraAnimation 
-            onClose={() => setShowDijkstra(false)} 
+          <DijkstraAnimation
+            onClose={() => setShowDijkstra(false)}
             targetName={selectedFacilityName}
           />
         )}
         {showDataNotification && (
-          <motion.div 
+          <motion.div
             initial={{ opacity: 0, y: 50 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 50 }}
